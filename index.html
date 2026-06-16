@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>公開音樂分享點播牆</title>
+    <!-- 引入 Supabase JS SDK -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; }
+        .container { background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 100%; max-width: 500px; margin-bottom: 20px; text-align: center; }
+        .drop-zone { border: 2px dashed #007aff; padding: 30px; border-radius: 8px; cursor: pointer; background: #f8f9fa; }
+        #fileInput { display: none; }
+        .status { margin-top: 15px; color: #666; font-size: 14px; }
+        
+        /* 音樂列表樣式 */
+        .music-list { width: 100%; max-width: 500px; background: white; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); padding: 20px; box-sizing: border-box; }
+        h3 { margin-top: 0; color: #333; border-bottom: 20px; padding-bottom: 10px; border-bottom: 1px solid #eee; }
+        .music-item { padding: 12px; border-bottom: 1px solid #f0f0f0; display: flex; flex-direction: column; gap: 8px; }
+        .music-title { font-weight: bold; color: #333; font-size: 14px; word-break: break-all; }
+        audio { width: 100%; height: 32px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>🎵 公開音樂上傳站</h2>
+    <div class="drop-zone" id="dropZone">
+        <p>拖曳 MP3 檔案至此 或 <strong>點擊上傳</strong></p>
+        <input type="file" id="fileInput" accept="audio/mp3, audio/mpeg">
+    </div>
+    <div class="status" id="status">準備就緒</div>
+</div>
+
+<div class="music-list">
+    <h3>🎧 即時音樂點播牆</h3>
+    <div id="listContainer">載入中...</div>
+</div>
+
+<script>
+    // ⚠️ 請替換成你自己的 Supabase 設定
+    const SUPABASE_URL = "https://xeitzsjvchgpknrdixmf.supabase.co/rest/v1/";
+    const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhlaXR6c2p2Y2hncGtucmRpeG1mIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE2MTE3MjMsImV4cCI6MjA5NzE4NzcyM30.06369FdEO84KNcJOJ5rU8uz44M_Zua3ktffvImyRXTY";
+    const supabase = Supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const status = document.getElementById('status');
+    const listContainer = document.getElementById('listContainer');
+
+    // 初始化：讀取已上傳的音樂列表
+    fetchMusicList();
+
+    dropZone.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => { if(e.target.files.length > 0) uploadFile(e.target.files[0]); });
+
+    // 上傳音樂功能
+    async function uploadFile(file) {
+        if (!file.type.startsWith('audio/')) {
+            status.innerText = "❌ 請選擇音樂檔案！";
+            return;
+        }
+
+        status.innerText = `⏳ 正在上傳：${file.name}...`;
+        
+        // 為了避免檔名重複，加上時間戳記
+        const fileExt = file.name.split('.').pop();
+        const fileName = `${Date.now()}.${fileExt}`;
+        
+        // 1. 上傳檔案到 Supabase Storage (假設你的 Bucket 叫 "music")
+        const { data: storageData, error: storageError } = await supabase.storage
+            .from('music')
+            .upload(fileName, file);
+
+        if (storageError) {
+            status.innerText = `❌ 上傳失敗: ${storageError.message}`;
+            return;
+        }
+
+        // 取得公開連結
+        const { data: { publicUrl } } = supabase.storage.from('music').getPublicUrl(fileName);
+
+        // 2. 將音樂資訊寫入 Database 表格 (假設表格叫 "songs")
+        const { error: dbError } = await supabase
+            .from('songs')
+            .insert([{ title: file.name, url: publicUrl }]);
+
+        if (dbError) {
+            status.innerText = `❌ 紀錄失敗: ${dbError.message}`;
+        } else {
+            status.innerText = "✅ 上傳成功！";
+            fetchMusicList(); // 重新整理列表
+        }
+    }
+
+    // 讀取音樂列表功能
+    async function fetchMusicList() {
+        const { data, error } = await supabase
+            .from('songs')
+            .select('*')
+            .order('created_at', { ascending: false });
+
+        if (error) {
+            listContainer.innerText = "無法載入列表";
+            return;
+        }
+
+        if (data.length === 0) {
+            listContainer.innerText = "目前還沒有人上傳音樂喔！";
+            return;
+        }
+
+        listContainer.innerHTML = data.map(song => `
+            <div class="music-item">
+                <div class="music-title">🎵 ${escapeHtml(song.title)}</div>
+                <audio controls src="${song.url}" preload="none"></audio>
+            </div>
+        `).join('');
+    }
+
+    function escapeHtml(str) {
+        return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+</script>
+
+</body>
+</html>
